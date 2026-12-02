@@ -1,0 +1,193 @@
+#validation 
+
+source("th_01functions.R")
+library(pROC) 
+library(splines)
+
+set.seed(2026) ##change??
+
+post <- readRDS("post.rds")
+
+#smoke test: fig6 (expect P(Y>5) a little above 0.60)
+#checking environment, functions, posteriors, correctly loaded
+fig6 <- data.frame(size_mm = 72, mito_bio = 4, surf_hpf = 14.3, L = 4)
+print(p_above(predict_prom(fig6, post)))
+
+#loading validation dataset for data preprocessing
+all_val <- prep(read.csv("th_finintvaldf.csv"))
+all_val$resp <- NULL                       #response is unknown preoperatively
+d <- subset(all_val, treated == 0)         #isolating PRIMARY population
+y <- d$mito_surg; n <- nrow(d); z <- as.integer(y > 5)
+stopifnot(length(unique(z)) == 2)
+
+## ---- A. Predictive distribution of the count ----
+
+#generating full count predictions
+pred <- predict_prom(d, post)
+
+#scoring rules for the predictionss
+sc   <- score_counts(pred, y)
+p    <- p_above(pred)
+
+#computing bootstrap confidence intervals for log scores and ranked probability scores
+print(boot_ci(function(i) c(
+  log_score = mean(sc$logs[i]), RPS = mean(sc$rps[i]),
+  median_log_score = median(sc$logs[i]), median_RPS = median(sc$rps[i]),
+  cover90 = mean(y[i] >= sc$q05[i] & y[i] <= sc$q95[i])), n))
+
+#probability integral transform to check calibration of the count distribution
+pit_plot(pred, sc)
+#print(head(cbind(d, sc, p_gt5 = p)[order(-sc$logs), ], 10))  # influential cases
+infl <- cbind(d, sc, p_gt5 = p)[order(-sc$logs), ]
+#exporting influential cases by worst log score -> check model errors(?)
+write.csv(infl, "LOCAL_ONLY_influential_cases.csv", row.names = FALSE)
+
+# biopsy count as point forecast (negative difference favours the model)
+ae_m <- abs(sc$med - y); ae_b <- abs(d$mito_bio - y)
+print(boot_ci(function(i) c(
+  MAE_model = mean(ae_m[i]), MAE_biopsy = mean(ae_b[i]),
+  MAE_diff = mean(ae_m[i] - ae_b[i]),
+  MedAE_model = median(ae_m[i]), MedAE_biopsy = median(ae_b[i]),
+  bias_model = mean(sc$med[i] - y[i]),
+  bias_biopsy = mean(d$mito_bio[i] - y[i]),
+  RPS_model_minus_AE_biopsy = mean(sc$rps[i] - ae_b[i])), n))
+
+## ---- B. P(surgical count > 5) ----
+#how well model predicts high risk diseases vs biopsy raw counts
+cat("Events:", sum(z), " Non-events:", sum(1 - z), "\n")
+roc_m <- roc(z, p, levels = c(0, 1), direction = "<")
+roc_b <- roc(z, d$mito_bio, levels = c(0, 1), direction = "<")
+print(ci.auc(roc_m)); print(ci.auc(roc_b))
+print(roc.test(roc_m, roc_b, paired = TRUE, method = "delong"))
+plot(roc_m); lines(roc_b, lty = 2)
+legend("bottomright", c("PROMETheus", "Biopsy count"), lty = 1:2)
+# few events, thus caution with DeLong results!!
+
+#evaluating calibration
+lp <- qlogis(pmin(pmax(p, 1e-6), 1 - 1e-6))
+calib <- function(i) {
+  if (length(unique(z[i])) < 2)
+    return(c(OE = NA, intercept = NA, slope = NA))
+  zi <- z[i]; li <- lp[i]
+  c(OE = sum(zi) / sum(p[i]),
+    intercept = unname(coef(glm(zi ~ 1, offset = li, family = binomial))[1]),
+    slope = unname(coef(glm(zi ~ li, family = binomial))[2]))
+}
+print(boot_ci(calib, n))
+# Ideal: O/E 1, intercept 0, slope 1. Check glm warnings: with separation
+# or clipped probabilities, estimates are unstable (report this).
+
+cf   <- glm(z ~ ns(lp, 2), family = binomial)
+grid <- data.frame(lp = seq(min(lp), max(lp), length.out = 200))
+f    <- predict(cf, grid, type = "link", se.fit = TRUE)
+plot(plogis(grid$lp), plogis(f$fit), type = "l", xlim = 0:1, ylim = 0:1,
+     xlab = "Predicted P(Y>5)", ylab = "Observed proportion")
+lines(plogis(grid$lp), plogis(f$fit - 1.96 * f$se.fit), lty = 3)
+lines(plogis(grid$lp), plogis(f$fit + 1.96 * f$se.fit), lty = 3)
+abline(0, 1, lty = 2); rug(p[z == 0]); rug(p[z == 1], side = 3)
+
+print(boot_ci(function(i) {
+  bs <- mean((p[i] - z[i])^2)
+  c(Brier = bs,
+    scaled_Brier = 1 - bs / mean((mean(z[i]) - z[i])^2))
+}, n))
+
+##change thresholds(?)
+diag_tab <- function(pos, z) {
+  f <- function(k, m) {
+    if (m == 0) return(c(est = NA, lo = NA, hi = NA))
+    ci <- binom.test(k, m)$conf.int
+    c(est = k / m, lo = ci[1], hi = ci[2])
+  }
+  rbind(sens = f(sum(pos & z == 1), sum(z == 1)),
+        spec = f(sum(!pos & z == 0), sum(z == 0)),
+        PPV  = f(sum(pos & z == 1), sum(pos)),
+        NPV  = f(sum(!pos & z == 0), sum(!pos)))
+}
+paired_p <- function(a, b) {               # exact McNemar test
+  n10 <- sum(a & !b); n01 <- sum(!a & b)
+  if (n10 + n01 == 0) 1 else binom.test(n10, n10 + n01)$p.value
+}
+bio_pos <- d$mito_bio > 5
+cat("\nBiopsy > 5\n"); print(diag_tab(bio_pos, z))
+
+#contingency tables
+for (t0 in c(0.20, 0.50)) {
+  m_pos <- p >= t0
+  cat("\nThreshold", t0, "\n"); print(diag_tab(m_pos, z))
+  print(table(model = m_pos, surgery = z))
+  cat("p sens:", paired_p(m_pos[z == 1], bio_pos[z == 1]),
+      " p spec:", paired_p(!m_pos[z == 0], !bio_pos[z == 0]), "\n")
+}
+
+## ---- C. Secondary: five-level risk class ----
+#counts into ML risk categories
+c_surg <- ml_class(d$size_mm, y, d$L)
+c_bio  <- ml_class(d$size_mm, d$mito_bio, d$L)
+c_lo   <- ml_class(d$size_mm, 0, d$L)
+c_hi   <- ml_class(d$size_mm, 6, d$L)
+c_mod  <- factor(ifelse(p > .5, as.character(c_hi), as.character(c_lo)),
+                 levels = ML, ordered = TRUE)   # most probable class
+
+#computing weighted Cohen Kappa for 
+wkappa <- function(a, b, power = 1) {      # 1 = linear, 2 = quadratic
+  O <- prop.table(table(factor(a, ML), factor(b, ML)))
+  E <- outer(rowSums(O), colSums(O))
+  W <- abs(outer(seq_along(ML), seq_along(ML), "-"))^power
+  1 - sum(W * O) / sum(W * E)
+}
+sensitive <- c_lo != c_hi                  # class can change with mitoses
+for (nm in c("model", "biopsy")) {
+  cl <- if (nm == "model") c_mod else c_bio
+  cat("\n", nm, "\n"); print(table(predicted = cl, surgery = c_surg))
+  for (set in list(seq_len(n), which(sensitive))) {
+    cat("n =", length(set), "\n")
+    print(boot_ci(function(i) wkappa(cl[set][i], c_surg[set][i]), length(set)))
+  }
+}
+#sensitivity analysis: rebuild c_surg using pathological size
+
+## ---- D. Decision curve analysis ----
+net_benefit <- function(pos, z, pt)
+  (sum(pos & z == 1) - sum(pos & z == 0) * pt / (1 - pt)) / length(z)
+
+run_dca <- function(z, prob, rules, main, pts = seq(.05, .60, .01),
+                    check = c(.10, .20, .30)) {   # PLACEHOLDER range
+  strat <- c(list(PROMETheus = function(t) prob >= t,
+                  treat_all  = function(t) rep(TRUE, length(z))),
+             lapply(rules, function(r) { force(r); function(t) r }))
+  res <- sapply(strat, function(s)
+    sapply(pts, function(t) net_benefit(s(t), z, t)))
+  res <- cbind(res, treat_none = 0)
+  matplot(pts, res, type = "l", lty = seq_len(ncol(res)),
+          col = seq_len(ncol(res)), ylim = c(-.05, max(res)),
+          xlab = "Threshold probability", ylab = "Net benefit", main = main)
+  legend("topright", colnames(res), lty = seq_len(ncol(res)),
+         col = seq_len(ncol(res)), cex = .8)
+  for (t0 in check) for (r in names(rules)) {
+    cat("\n", main, "| pt =", t0, "| PROMETheus minus", r, "\n")
+    print(boot_ci(function(i)
+      net_benefit(prob[i] >= t0, z[i], t0) -
+        net_benefit(rules[[r]][i], z[i], t0), length(z)))
+  }
+  invisible(data.frame(pt = pts, res))
+}
+
+#primary: surgical high-risk class
+p_hr <- p * (c_hi == "high") + (1 - p) * (c_lo == "high")
+run_dca(as.integer(c_surg == "high"), p_hr,
+        list(biopsy_rule = d$mito_bio > 5, ML_matrix = c_bio == "high"),
+        "Surgical high risk")
+#secondary: Y > 5 (the matrix predicts a different endpoint, so omit it)
+run_dca(z, p, list(biopsy_rule = bio_pos), "Surgical count > 5")
+
+## ---- E. Treated patients: DESCRIPTIVE ONLY ----
+tr <- subset(all_val, treated == 1)
+if (nrow(tr) > 0) {
+  pt_pred <- predict_prom(tr, post)
+  #print(data.frame(id = tr$id, biopsy = tr$mito_bio, surgery = tr$mito_surg,
+  #                 p_gt5 = p_above(pt_pred)))
+  write.csv(data.frame(id = tr$id, biopsy = tr$mito_bio,
+                       surgery = tr$mito_surg, p_gt5 = p_above(pt_pred)),
+            "LOCAL_ONLY_treated.csv", row.names = FALSE)
+}
