@@ -1,0 +1,182 @@
+#functions then directly sourced
+
+library(MASS)
+library(scoringRules)
+
+STD  <- list(size = c(62.175, 48.07636),     ##keep these constants(?)
+             bio  = c(3.6625, 8.066094),     
+             surf = c(14.51, 9.335991))      #NOT recomputing them on validation data(?)
+SITE <- c(colorectum = 1L, duodenum = 2L, small_intestine = 3L, stomach = 4L)
+z_std <- function(x, p) (x - p[1]) / p[2]
+
+# ---- confirm units of measurement ----
+SURF_UNIT    <- "mm2"   # unit of 'surface_bio_hpf' in dataset file:
+#   "mm2" = area in mm² (maximum 5)
+#   "hpf" = number of high-power fields
+HPF_PER_5MM2 <- 23.5    # only if SURF_UNIT == "hpf": fields covering
+# 5 mm² on your microscope (development used 23.5)
+stopifnot(SURF_UNIT %in% c("mm2", "hpf"))
+
+prep <- function(d) {
+  # 1. mapping column names to the internal names
+  map <- c(id = "anon_id", mito_bio = "m_bio", mito_surg = "m_sur",
+           treated = "neoadjuvant")
+  for (nm in names(map))
+    if (!nm %in% names(d) && map[[nm]] %in% names(d)) d[[nm]] <- d[[map[[nm]]]]
+  
+  # 2. normalise site labels 
+  if ("site" %in% names(d)) {
+    s <- gsub("[ -]+", "_", tolower(trimws(as.character(d$site))))
+    s[s %in% c("colonrectum", "colon_rectum", "colorectal")] <- "colorectum"
+    d$site <- s
+  }
+  
+  # 3. normalise treatment to 0/1
+  if ("treated" %in% names(d)) {
+    t0 <- tolower(trimws(as.character(d$treated)))
+    t1 <- ifelse(t0 %in% c("yes", "y", "1", "true"), 1L,
+                 ifelse(t0 %in% c("no", "n", "0", "false"), 0L, NA_integer_))
+    bad <- !is.na(t0) & t0 != "" & is.na(t1)
+    if (any(bad)) stop("Unrecognised treatment values: ",
+                       paste(unique(t0[bad]), collapse = ", "))
+    d$treated <- t1
+  }
+  
+  # 4. biopsy surface in development HPF units (23.5 HPF = 5 mm²)
+  if (!"surf_hpf" %in% names(d)) {
+    if ("surface_bio_hpf" %in% names(d)) {
+      mx <- max(d$surface_bio_hpf, na.rm = TRUE)
+      if (SURF_UNIT == "mm2") {
+        if (mx > 5.001)
+          warning("SURF_UNIT is 'mm2' but the maximum surface is ", mx,
+                  ": the column may be in HPF.")
+        d$surf_hpf <- d$surface_bio_hpf / 5 * 23.5
+      } else {
+        if (mx <= 5)
+          warning("SURF_UNIT is 'hpf' but the maximum surface is ", mx,
+                  ": the column may be in mm².")
+        d$surf_hpf <- d$surface_bio_hpf * 23.5 / HPF_PER_5MM2
+      }
+    } else if ("area_bio_mm2" %in% names(d)) {
+      d$surf_hpf <- d$area_bio_mm2 / 5 * 23.5
+    }
+  }
+  
+  need <- c("id", "site", "size_mm", "mito_bio", "surf_hpf",
+            "mito_surg", "treated")
+  miss <- setdiff(need, names(d))
+  if (length(miss)) stop("Missing columns: ", paste(miss, collapse = ", "))
+  stopifnot(!anyDuplicated(d$id))
+  
+  d$L <- unname(SITE[as.character(d$site)])
+  keep <- complete.cases(d[, c(need, "L")])
+  message("Excluded (missing data or unmodelled site): ", sum(!keep))
+  if (any(!keep)) print(d[!keep, need])
+  d <- d[keep, ]
+  count <- function(x) all(x >= 0 & x == round(x))
+  stopifnot(count(d$mito_bio), count(d$mito_surg), all(d$size_mm > 0),
+            all(d$surf_hpf > 0), all(d$treated %in% 0:1))
+  n_cap <- sum(d$surf_hpf > 23.5)
+  if (n_cap) message("Surface capped at 23.5 HPF (5 mm²) for ", n_cap, " patients")
+  d$surf_hpf <- pmin(d$surf_hpf, 23.5)
+  d
+}
+
+#returning draws (rows) x patients (columns). phi = NULL means Poisson.
+predict_prom <- function(d, post, std = STD, bio_fun = identity) {
+  S <- length(post$a); n <- nrow(d)
+  xs <- z_std(d$size_mm, std$size)
+  xb <- z_std(bio_fun(d$mito_bio), std$bio)
+  xu <- z_std(d$surf_hpf, std$surf)
+  resp <- if ("resp" %in% names(d)) d$resp else rep(0, n)
+  mu <- vapply(seq_len(n), function(i) {
+    slope <- if (resp[i] == 1) post$d else post$g
+    as.vector(exp(post$a + post$b[, d$L[i]] * xs[i] + slope * xb[i] +
+                    post$e[, d$L[i]] * xu[i]))
+  }, numeric(S))
+  list(mu = matrix(mu, S, n), phi = post$phi)
+}
+
+p_cdf <- function(pred, i, k) vapply(k, function(kk) mean(
+  if (is.null(pred$phi)) ppois(kk, pred$mu[, i])
+  else pnbinom(kk, size = pred$phi, mu = pred$mu[, i])), numeric(1))
+
+p_above <- function(pred, k = 5) vapply(seq_len(ncol(pred$mu)), function(i) mean(
+  if (is.null(pred$phi)) ppois(k, pred$mu[, i], lower.tail = FALSE)
+  else pnbinom(k, size = pred$phi, mu = pred$mu[, i], lower.tail = FALSE)),
+  numeric(1))
+
+log_pmf <- function(pred, i, y) {
+  l <- if (is.null(pred$phi)) dpois(y, pred$mu[, i], log = TRUE)
+  else dnbinom(y, size = pred$phi, mu = pred$mu[, i], log = TRUE)
+  m <- max(l)
+  if (!is.finite(m)) return(m)
+  m + log(mean(exp(l - m)))                 # log-mean-exp
+}
+
+r_pred <- function(pred, i, M, s = sample.int(nrow(pred$mu), M, TRUE)) {
+  if (is.null(pred$phi)) rpois(M, pred$mu[s, i])
+  else rnbinom(M, size = pred$phi[s], mu = pred$mu[s, i])
+}
+
+#logs and rps (lower better)
+#RPS is Monte Carlo based: check that it is stable across two seeds
+score_counts <- function(pred, y, M = 1e5) {
+  do.call(rbind, lapply(seq_along(y), function(i) {
+    sim <- r_pred(pred, i, M); stopifnot(!anyNA(sim))
+    q  <- quantile(sim, c(.05, .5, .95), type = 1, names = FALSE)
+    Fk <- p_cdf(pred, i, c(y[i] - 1, y[i]))
+    data.frame(logs = -log_pmf(pred, i, y[i]), rps = crps_sample(y[i], sim),
+               F_lo = Fk[1], F_hi = Fk[2], q05 = q[1], med = q[2],
+               q95 = q[3], mean = mean(pred$mu[, i]))
+  }))
+}
+
+#percentile bootstrap over patients
+boot_ci <- function(stat, n, B = 2000) {
+  est <- stat(seq_len(n))
+  bs <- matrix(replicate(B, stat(sample.int(n, n, TRUE))), nrow = length(est))
+  ci <- apply(bs, 1, quantile, c(.025, .975), na.rm = TRUE)
+  data.frame(metric = if (is.null(names(est))) "estimate" else names(est),
+             estimate = unname(est), lo = ci[1, ], hi = ci[2, ],
+             failed = rowSums(is.na(bs)), row.names = NULL)
+}
+
+#non-randomised PIT (Czado, Gneiting & Held, 2009)
+pit_heights <- function(lo, hi, J) {
+  u <- seq(0, 1, length.out = J + 1)[2:J]
+  Fbar <- vapply(u, function(v) mean(
+    ifelse(v >= hi, 1, ifelse(v <= lo, 0, (v - lo) / (hi - lo)))), numeric(1))
+  J * diff(c(0, Fbar, 1))
+}
+
+pit_plot <- function(pred, sc, J = 5, B = 1000, main = "PIT") {
+  yr <- vapply(seq_len(nrow(sc)), function(i) r_pred(pred, i, B), numeric(B))
+  lo <- hi <- yr
+  for (i in seq_len(ncol(yr))) {
+    k <- unique(c(yr[, i] - 1, yr[, i])); Fk <- p_cdf(pred, i, k)
+    lo[, i] <- Fk[match(yr[, i] - 1, k)]
+    hi[, i] <- Fk[match(yr[, i], k)]
+  }
+  null <- vapply(seq_len(B), function(b) pit_heights(lo[b, ], hi[b, ], J),
+                 numeric(J))
+  env <- apply(null, 1, quantile, c(.025, .975))
+  obs <- pit_heights(sc$F_lo, sc$F_hi, J)
+  x <- barplot(obs, ylim = c(0, 1.1 * max(obs, env)), main = main,
+               names.arg = round(seq_len(J) / J, 2),
+               xlab = "PIT", ylab = "Relative frequency")
+  abline(h = 1, lty = 2)
+  arrows(x, env[1, ], x, env[2, ], angle = 90, code = 3, length = .05)
+}
+
+#Miettinen-Lasota, same mapping as app.R
+ML <- c("none", "very low", "low", "moderate", "high")
+ml_class <- function(size_mm, mito, L) {
+  k <- findInterval(size_mm / 10, c(2, 5, 10), left.open = TRUE) + 1
+  hi <- rep_len(mito, length(k)) > 5
+  gl <- c("none", "very low", "low", "moderate")
+  gh <- c("none", "moderate", "high", "high")
+  ol <- c("none", "low", "moderate", "high")
+  out <- ifelse(L == 4, ifelse(hi, gh[k], gl[k]), ifelse(hi, "high", ol[k]))
+  factor(out, levels = ML, ordered = TRUE)
+}
