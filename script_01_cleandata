@@ -1,0 +1,361 @@
+#cleaning internal new validation dataset
+
+library(dplyr) #to merge two columns 
+#if needing original, use:
+#stats::filter(x)
+#base::intersect(x, y)   
+
+library(tidyr) #to unite two columns
+
+library(data.table) #to anonymyse columns
+library(digest)
+
+
+#importing dataset into R
+raw <- read.csv("~/Documents/R_main/PrometheusValidation.csv", stringsAsFactors = FALSE,
+                na.strings = c("", "NA"), strip.white = TRUE)
+
+#checking column names and their class
+colnames(raw)
+sapply(raw, class)
+
+#deleting non useful columns by their name
+raw_delcol <- subset(raw, select = -Timestamp)
+
+#merging duplicate columns
+raw_neoadu <- raw_delcol |>
+  unite("neoadjuvant", neoadjuvant.therapy., neoadjuvant.therapy..1, sep = " ", na.rm = TRUE) |>
+  mutate(neoadjuvant = na_if(neoadjuvant, ""))
+
+raw_digiu <- raw_neoadu |>
+  unite("digital", digital., digital..1, sep = " ", na.rm = TRUE) |>
+  mutate(digital = na_if(digital, ""))
+
+##ok to merge regardless of being biopsy vs surgery??
+raw_seenu <- raw_digiu |>
+  unite("SLRseen", seen.by.SLR., surgical.seen.by.SLR., sep = " ", na.rm = TRUE) |>
+  mutate(SLRseen = na_if(SLRseen, ""))
+
+
+#checks before converting site column to factor
+str(raw_seenu$tumour.site)
+class(raw_seenu$tumour.site)   
+
+table(raw_seenu$tumour.site, exclude = NULL)   # shows NAs + all categories
+summary(raw_seenu$tumour.site)   
+
+length(unique(raw_seenu$tumour.site))   
+
+unique(trimws(raw_seenu$tumour.site))   
+
+#converting column from characters to factor
+raw_seenu$tumour.site <- factor(raw_seenu$tumour.site,
+                 levels = c("colonrectum", "duodenum", "small intestine", "stomach"),
+                 ordered = TRUE)
+
+
+#changing column name 
+names(raw_seenu)[names(raw_seenu) == "tumour.site"] <- "site"
+names(raw_seenu)[names(raw_seenu) == "tumour.dimension.in.mm"] <- "size_mm"
+
+
+#checks before converting size column to number 
+#check unique values and their count
+table(raw_seenu$size_mm, useNA = "ifany")   
+
+#checking problematic cells
+raw_seenu$size_mm[is.na(suppressWarnings(as.numeric(raw_seenu$size_mm)))]   
+unique(grep("^[+-]?[0-9.]+$", raw_seenu$size_mm, invert = TRUE, value = TRUE))
+
+badsize <- raw_seenu$size_mm[!is.na(raw_seenu$size_mm)]
+unique(grep("^[+-]?[0-9.]+$", badsize, invert = TRUE, value = TRUE))   
+
+#removing problematic content 
+raw_seenu$size_mm <- gsub("[^0-9.]", "", raw_seenu$size_mm)
+
+#converting size column from character to number
+raw_seenu$size_mm <- as.numeric(raw_seenu$size_mm)
+
+
+#checks before converting mbio column to integer
+badmbio <- which(is.na(suppressWarnings(as.numeric(raw_seenu$mitotic.count.on.biopsy.))) & !is.na(raw_seenu$mitotic.count.on.biopsy.))
+badmbio
+table(raw_seenu$mitotic.count.on.biopsy.[badmbio])
+
+df_badmbio <- raw_seenu[badmbio, ]
+
+#removing badmbio
+raw_seenu         <- raw_seenu[-badmbio, ]
+
+#converting column into numeric
+raw_seenu$mitotic.count.on.biopsy. <- as.numeric(raw_seenu$mitotic.count.on.biopsy.)
+
+#checking non whole values in mbio column
+non_wholembio <- raw_seenu$mitotic.count.on.biopsy.[!is.na(raw_seenu$mitotic.count.on.biopsy.) & raw_seenu$mitotic.count.on.biopsy. != floor(raw_seenu$mitotic.count.on.biopsy.)]
+length(non_wholembio)
+
+#converting column into integer
+raw_seenu$mitotic.count.on.biopsy. <- as.integer(raw_seenu$mitotic.count.on.biopsy.)  
+typeof(raw_seenu$mitotic.count.on.biopsy.)
+
+
+#checking other mbio column
+badmbio1 <- which(is.na(suppressWarnings(as.numeric(raw_seenu$mitotic.count.on.biopsy..1))) & !is.na(raw_seenu$mitotic.count.on.biopsy..1))
+badmbio1
+typeof(raw_seenu$mitotic.count.on.biopsy..1)
+
+#merging duplicates into one single mbio column 
+raw_mbiou <- raw_seenu %>%
+  dplyr::mutate(
+    m_bio = dplyr::coalesce(
+      mitotic.count.on.biopsy.,
+      mitotic.count.on.biopsy..1
+    )
+  ) %>%
+  dplyr::select(-mitotic.count.on.biopsy., -mitotic.count.on.biopsy..1)
+
+sum(!is.na(raw_seenu$mitotic.count.on.biopsy.))
+sum(!is.na(raw_seenu$mitotic.count.on.biopsy..1))
+sum(!is.na(raw_mbiou$m_bio))
+
+
+#checks before converting msur column to integer
+badmsur <- which(is.na(suppressWarnings(as.numeric(raw_mbiou$mitotic.count.on.surgical))) & !is.na(raw_mbiou$mitotic.count.on.surgical))
+badmsur
+table(raw_mbiou$mitotic.count.on.surgical[badmsur])
+
+df_badmsur <- raw_mbiou[badmsur, ]
+
+#removing badmsur
+raw_mbiou         <- raw_mbiou[-badmsur, ]
+
+#converting column into numeric
+raw_mbiou$mitotic.count.on.surgical <- as.numeric(raw_mbiou$mitotic.count.on.surgical)
+
+#checking non whole values in msur column
+non_wholemsur <- raw_mbiou$mitotic.count.on.surgical[!is.na(raw_mbiou$mitotic.count.on.surgical) & raw_mbiou$mitotic.count.on.surgical != floor(raw_mbiou$mitotic.count.on.surgical)]
+length(non_wholemsur)
+
+#converting column into integer
+raw_mbiou$mitotic.count.on.surgical <- as.integer(raw_mbiou$mitotic.count.on.surgical)  
+typeof(raw_mbiou$mitotic.count.on.surgical)
+
+
+#checking other msur column
+badmsur1 <- which(is.na(suppressWarnings(as.numeric(raw_mbiou$mitotic.count.on.surgical.1))) & !is.na(raw_mbiou$mitotic.count.on.surgical.1))
+badmsur1
+table(raw_mbiou$mitotic.count.on.surgical.1[badmsur1])
+
+df_badmsur1 <- raw_mbiou[badmsur1, ]
+
+#removing badmsur1
+raw_mbiou         <- raw_mbiou[-badmsur1, ]
+
+#converting column into numeric
+raw_mbiou$mitotic.count.on.surgical.1 <- as.numeric(raw_mbiou$mitotic.count.on.surgical.1)
+
+#checking non whole values in msur1 column
+non_wholemsur1 <- raw_mbiou$mitotic.count.on.surgical.1[!is.na(raw_mbiou$mitotic.count.on.surgical.1) & raw_mbiou$mitotic.count.on.surgical.1 != floor(raw_mbiou$mitotic.count.on.surgical.1)]
+length(non_wholemsur1)
+
+#converting column into integer
+raw_mbiou$mitotic.count.on.surgical.1 <- as.integer(raw_mbiou$mitotic.count.on.surgical.1)  
+typeof(raw_mbiou$mitotic.count.on.surgical.1)
+
+
+#merging duplicates into one single mbio column 
+raw_msuru <- raw_mbiou %>%
+  dplyr::mutate(
+    m_sur = dplyr::coalesce(
+      mitotic.count.on.surgical,
+      mitotic.count.on.surgical.1
+    )
+  ) %>%
+  dplyr::select(-mitotic.count.on.surgical, -mitotic.count.on.surgical.1)
+
+sum(!is.na(raw_mbiou$mitotic.count.on.surgical))
+sum(!is.na(raw_mbiou$mitotic.count.on.surgical.1))
+sum(!is.na(raw_msuru$m_sur))
+
+
+#checks before converting hpf column to number 
+#check unique values and their count
+table(raw_msuru$available.surface.on.biopsy..in.mm.2., useNA = "ifany")   
+
+#checking problematic cells
+raw_msuru$available.surface.on.biopsy..in.mm.2.[is.na(suppressWarnings(as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2.)))]   
+unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2., invert = TRUE, value = TRUE))
+
+#converting hpf column from character to number
+raw_msuru$available.surface.on.biopsy..in.mm.2. <- as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2.)
+class(raw_msuru$available.surface.on.biopsy..in.mm.2.)
+
+
+#checks before converting hpf1 column to number 
+#check unique values and their count
+table(raw_msuru$available.surface.on.biopsy..in.mm.2..1, useNA = "ifany")   
+
+#checking problematic cells
+raw_msuru$available.surface.on.biopsy..in.mm.2..1[is.na(suppressWarnings(as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2..1)))]   
+unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2..1, invert = TRUE, value = TRUE))
+
+#change comma into dot
+raw_msuru$available.surface.on.biopsy..in.mm.2..1 <- gsub(",", ".", raw_msuru$available.surface.on.biopsy..in.mm.2..1, fixed = TRUE)
+
+#check after change
+unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2..1, invert = TRUE, value = TRUE))
+
+#converting hpf1 column from character to number
+raw_msuru$available.surface.on.biopsy..in.mm.2..1 <- as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2..1)
+
+
+#merging duplicates into one single hpf column 
+raw_hpfu <- raw_msuru %>%
+  dplyr::mutate(
+    surface_bio_hpf = dplyr::coalesce(
+      available.surface.on.biopsy..in.mm.2.,
+      available.surface.on.biopsy..in.mm.2..1
+    )
+  ) %>%
+  dplyr::select(-available.surface.on.biopsy..in.mm.2., -available.surface.on.biopsy..in.mm.2..1)
+
+sum(!is.na(raw_msuru$available.surface.on.biopsy..in.mm.2.))
+sum(!is.na(raw_msuru$available.surface.on.biopsy..in.mm.2..1))
+sum(!is.na(raw_hpfu$surface_bio_hpf))
+
+
+#ideally, one row per tumour case (?)
+
+#checking how many cases per patientid
+table(raw_hpfu$Insert.Patient.ID, useNA = "ifany")
+
+#chunks <- split(raw_hpfu, raw_hpfu$Insert.Patient.ID)
+
+#checking which rows have both mbio&msur NA
+mbiosurna <- raw_hpfu[is.na(raw_hpfu$m_bio) & is.na(raw_hpfu$m_sur), ]
+
+#removing rows with both mbio&msur NA
+raw_uniquecells <- raw_hpfu[!(is.na(raw_hpfu$m_bio) & is.na(raw_hpfu$m_sur)), ]   
+
+#checking how many cases per patientid
+table(raw_uniquecells$Insert.Patient.ID, useNA = "ifany")
+
+#removing rows with patientid appearing only once (recoverable upon defining <1 mitotic count above)
+raw_uniquecells2 <- raw_uniquecells[!raw_uniquecells$Insert.Patient.ID %in% names(which(table(raw_uniquecells$Insert.Patient.ID) == 1)), ]
+
+#checking how many cases per patientid
+table(raw_uniquecells2$Insert.Patient.ID, useNA = "ifany")
+
+
+#combining rows per patientid/case
+#hfunction - for columns with no conflicts: keeps one value and its type
+first_value <- function(x) {
+  x[!is.na(x)][1]        # gives NA if all values are missing
+}
+
+#hfunction - for the other columns: ignores missing values
+collapse_unique <- function(x) {
+  x <- unique(x[!is.na(x)])
+  if (length(x) == 0) NA_character_ else paste(x, collapse = "; ")
+}
+
+#hfunction - combining unique, non-missing values in a group into one cell
+collapse_keep_missing <- function(x) {
+  if (all(is.na(x))) {
+    NA_character_                   # everything is missing: stay NA
+  } else {
+    x <- as.character(x)
+    x[is.na(x)] <- "missing"        # show NA alongside the other values
+    paste(x, collapse = "; ")
+  }
+}
+
+#listing the other columns
+other_cols <- setdiff(names(raw_uniquecells2),
+                      c("Insert.Patient.ID", "SLRseen"))
+
+#finding which have different values within any patient ID
+has_conflict <- raw_uniquecells2 %>%
+  group_by(Insert.Patient.ID) %>%
+  summarise(across(all_of(other_cols), ~ n_distinct(.x, na.rm = TRUE) > 1),
+            .groups = "drop") %>%
+  summarise(across(all_of(other_cols), any))
+
+conflict_cols <- names(which(unlist(has_conflict)))
+single_cols <- setdiff(other_cols, conflict_cols)
+
+#combining the rows
+result <- raw_uniquecells2 %>%
+  mutate(
+    seen_clean = tolower(trimws(SLRseen)),
+    biopsy_clean = tolower(trimws(Is.it.a.biopsy.)),
+    Seen_label = case_when(
+      is.na(biopsy_clean) | is.na(seen_clean)     ~ NA_character_,
+      biopsy_clean == "yes" & seen_clean == "no"  ~ "nobio",
+      biopsy_clean == "yes" & seen_clean == "yes" ~ "yesbio",
+      biopsy_clean == "no"  & seen_clean == "no"  ~ "nosurg",
+      biopsy_clean == "no"  & seen_clean == "yes" ~ "yessurg",
+      TRUE                                        ~ "check"
+    )
+  ) %>%
+  group_by(Insert.Patient.ID) %>%
+  summarise(
+    across(all_of(single_cols), first_value),
+    across(all_of(conflict_cols), collapse_unique),
+    SLRseen = if (n_distinct(seen_clean, na.rm = TRUE) > 1) {
+      collapse_keep_missing(Seen_label)
+    } else {
+      collapse_keep_missing(seen_clean)
+    },
+    .groups = "drop"
+  ) %>%
+  select(all_of(names(raw_uniquecells2)))
+
+#checking column types before and after
+get_class <- function(x) paste(class(x), collapse = ", ")
+
+data.frame(
+  column = names(raw_uniquecells2),
+  before = sapply(raw_uniquecells2, get_class),
+  after  = sapply(result, get_class),
+  row.names = NULL
+)
+
+conflict_cols   # columns that had different values to combine (?)
+
+
+#removing non useful columns
+final_df <- result %>% select(-Is.it.a.biopsy., -biopsy.N, -SLRseen, -digital, -surgical.N)
+
+
+#anonymization function
+anonymize <- function(x, algo = "crc32") {
+  sapply(x, function(y) if(is.na(y) || y == "") NA else digest(y, algo = algo))
+}
+
+#anonymising patientid column
+setDT(final_df)
+cols_to_mask <- c("Insert.Patient.ID")
+#final_df[, (cols_to_mask) := lapply(.SD, anonymize), .SDcols = cols_to_mask]  
+#final_df[, (paste0(cols_to_mask, "_anon")) := lapply(.SD, anonymize), .SDcols = cols_to_mask]   
+final_df[, (c("anon_id")) := lapply(.SD, anonymize), .SDcols = c("Insert.Patient.ID")]
+
+#moving the anonymised column to the front
+setcolorder(final_df, "anon_id")
+
+#removing original patientid column
+final_df <- final_df %>% select(-Insert.Patient.ID)
+
+
+#saving the final dataset
+#which format??
+write.csv(final_df, "th_finintvaldf.csv", row.names = FALSE)
+
+#install.packages("writexl")
+#writexl::write_xlsx(final_df, "finalinternalvalidationdf.xlsx")
+
+#saveRDS(final_df, "finalinternalvalidationdf.rds")
+#later: df <- readRDS("finalinternalvalidationdf.rds")
+
+#data.table's own format (fast, compact)
+#fwrite(final_df, "finalinternalvalidationdf.csv")   
