@@ -22,6 +22,26 @@ sapply(raw, class)
 #deleting non useful columns by their name
 raw_delcol <- subset(raw, select = -Timestamp)
 
+
+#anonymization function
+anonymize <- function(x, algo = "crc32") {
+  sapply(x, function(y) if(is.na(y) || y == "") NA else digest(y, algo = algo))
+}
+
+#anonymising patientid column
+setDT(raw_delcol)
+cols_to_mask <- c("Insert.Patient.ID")
+#final_df[, (cols_to_mask) := lapply(.SD, anonymize), .SDcols = cols_to_mask]  
+#final_df[, (paste0(cols_to_mask, "_anon")) := lapply(.SD, anonymize), .SDcols = cols_to_mask]   
+raw_delcol[, (c("anon_id")) := lapply(.SD, anonymize), .SDcols = c("Insert.Patient.ID")]
+
+#moving the anonymised column to the front
+setcolorder(raw_delcol, "anon_id")
+
+#removing original patientid column
+raw_delcol <- raw_delcol %>% select(-Insert.Patient.ID)
+
+
 #merging duplicate columns
 raw_neoadu <- raw_delcol |>
   unite("neoadjuvant", neoadjuvant.therapy., neoadjuvant.therapy..1, sep = " ", na.rm = TRUE) |>
@@ -84,8 +104,11 @@ table(raw_seenu$mitotic.count.on.biopsy.[badmbio])
 
 df_badmbio <- raw_seenu[badmbio, ]
 
+#replacing <1 as 0 in m_bio column
+raw_seenu$mitotic.count.on.biopsy. <- replace(raw_seenu$mitotic.count.on.biopsy., raw_seenu$mitotic.count.on.biopsy. == '<1', '0')
+
 #removing badmbio
-raw_seenu         <- raw_seenu[-badmbio, ]
+#raw_seenu         <- raw_seenu[-badmbio, ]
 
 #converting column into numeric
 raw_seenu$mitotic.count.on.biopsy. <- as.numeric(raw_seenu$mitotic.count.on.biopsy.)
@@ -126,6 +149,9 @@ table(raw_mbiou$mitotic.count.on.surgical[badmsur])
 
 df_badmsur <- raw_mbiou[badmsur, ]
 
+#replacing <1 as 0 in msur column
+raw_mbiou$mitotic.count.on.surgical <- replace(raw_mbiou$mitotic.count.on.surgical, raw_mbiou$mitotic.count.on.surgical == '<1', '0')
+
 #removing badmsur
 raw_mbiou         <- raw_mbiou[-badmsur, ]
 
@@ -148,6 +174,9 @@ table(raw_mbiou$mitotic.count.on.surgical.1[badmsur1])
 
 df_badmsur1 <- raw_mbiou[badmsur1, ]
 
+#replacing <1 as 0 in msur1 column
+raw_mbiou$mitotic.count.on.surgical.1 <- replace(raw_mbiou$mitotic.count.on.surgical.1, raw_mbiou$mitotic.count.on.surgical.1 == '<1', '0')
+
 #removing badmsur1
 raw_mbiou         <- raw_mbiou[-badmsur1, ]
 
@@ -163,7 +192,7 @@ raw_mbiou$mitotic.count.on.surgical.1 <- as.integer(raw_mbiou$mitotic.count.on.s
 typeof(raw_mbiou$mitotic.count.on.surgical.1)
 
 
-#merging duplicates into one single mbio column 
+#merging duplicates into one single msur column 
 raw_msuru <- raw_mbiou %>%
   dplyr::mutate(
     m_sur = dplyr::coalesce(
@@ -182,9 +211,26 @@ sum(!is.na(raw_msuru$m_sur))
 #check unique values and their count
 table(raw_msuru$available.surface.on.biopsy..in.mm.2., useNA = "ifany")   
 
+#substituting comma with dot
+raw_msuru$available.surface.on.biopsy..in.mm.2. <- gsub(",", ".", raw_msuru$available.surface.on.biopsy..in.mm.2.)   
+
 #checking problematic cells
 raw_msuru$available.surface.on.biopsy..in.mm.2.[is.na(suppressWarnings(as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2.)))]   
 unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2., invert = TRUE, value = TRUE))
+
+#corresponding problematic row separately 
+badhpf <- unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2., invert = TRUE, value = TRUE))
+badhpf <- badhpf[!is.na(badhpf)]
+df_badhpf <- raw_msuru[raw_msuru$available.surface.on.biopsy..in.mm.2. %in% badhpf, ]
+
+# or in one step
+#df_bad <- raw_msuru[!grepl("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2.), ]
+#df_bad   <- df[!is.na(df$col) & grepl("^[+-]?[0-9.]+$", df$col, invert = TRUE), ]
+#df_clean <- df[!(!is.na(df$col) & grepl("^[+-]?[0-9.]+$", df$col, invert = TRUE)), ]   
+
+
+#removing (problematic?) row
+raw_msuru <- raw_msuru[!raw_msuru$available.surface.on.biopsy..in.mm.2. %in% badhpf, ]   
 
 #converting hpf column from character to number
 raw_msuru$available.surface.on.biopsy..in.mm.2. <- as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2.)
@@ -195,14 +241,11 @@ class(raw_msuru$available.surface.on.biopsy..in.mm.2.)
 #check unique values and their count
 table(raw_msuru$available.surface.on.biopsy..in.mm.2..1, useNA = "ifany")   
 
+#substituting comma with dot
+raw_msuru$available.surface.on.biopsy..in.mm.2..1 <- gsub(",", ".", raw_msuru$available.surface.on.biopsy..in.mm.2..1)   
+
 #checking problematic cells
 raw_msuru$available.surface.on.biopsy..in.mm.2..1[is.na(suppressWarnings(as.numeric(raw_msuru$available.surface.on.biopsy..in.mm.2..1)))]   
-unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2..1, invert = TRUE, value = TRUE))
-
-#change comma into dot
-raw_msuru$available.surface.on.biopsy..in.mm.2..1 <- gsub(",", ".", raw_msuru$available.surface.on.biopsy..in.mm.2..1, fixed = TRUE)
-
-#check after change
 unique(grep("^[+-]?[0-9.]+$", raw_msuru$available.surface.on.biopsy..in.mm.2..1, invert = TRUE, value = TRUE))
 
 #converting hpf1 column from character to number
@@ -227,24 +270,24 @@ sum(!is.na(raw_hpfu$surface_bio_hpf))
 #ideally, one row per tumour case (?)
 
 #checking how many cases per patientid
-table(raw_hpfu$Insert.Patient.ID, useNA = "ifany")
+table(raw_hpfu$anon_id, useNA = "ifany")
 
 #chunks <- split(raw_hpfu, raw_hpfu$Insert.Patient.ID)
 
-#checking which rows have both mbio&msur NA
+#checking which rows have BOTH mbio&msur NA
 mbiosurna <- raw_hpfu[is.na(raw_hpfu$m_bio) & is.na(raw_hpfu$m_sur), ]
 
 #removing rows with both mbio&msur NA
 raw_uniquecells <- raw_hpfu[!(is.na(raw_hpfu$m_bio) & is.na(raw_hpfu$m_sur)), ]   
 
 #checking how many cases per patientid
-table(raw_uniquecells$Insert.Patient.ID, useNA = "ifany")
+table(raw_uniquecells$anon_id, useNA = "ifany")
 
 #removing rows with patientid appearing only once (recoverable upon defining <1 mitotic count above)
-raw_uniquecells2 <- raw_uniquecells[!raw_uniquecells$Insert.Patient.ID %in% names(which(table(raw_uniquecells$Insert.Patient.ID) == 1)), ]
+raw_uniquecells2 <- raw_uniquecells[!raw_uniquecells$anon_id %in% names(which(table(raw_uniquecells$anon_id) == 1)), ]
 
 #checking how many cases per patientid
-table(raw_uniquecells2$Insert.Patient.ID, useNA = "ifany")
+table(raw_uniquecells2$anon_id, useNA = "ifany")
 
 
 #combining rows per patientid/case
@@ -272,11 +315,11 @@ collapse_keep_missing <- function(x) {
 
 #listing the other columns
 other_cols <- setdiff(names(raw_uniquecells2),
-                      c("Insert.Patient.ID", "SLRseen"))
+                      c("anon_id", "SLRseen"))
 
 #finding which have different values within any patient ID
 has_conflict <- raw_uniquecells2 %>%
-  group_by(Insert.Patient.ID) %>%
+  group_by(anon_id) %>%
   summarise(across(all_of(other_cols), ~ n_distinct(.x, na.rm = TRUE) > 1),
             .groups = "drop") %>%
   summarise(across(all_of(other_cols), any))
@@ -298,7 +341,7 @@ result <- raw_uniquecells2 %>%
       TRUE                                        ~ "check"
     )
   ) %>%
-  group_by(Insert.Patient.ID) %>%
+  group_by(anon_id) %>%
   summarise(
     across(all_of(single_cols), first_value),
     across(all_of(conflict_cols), collapse_unique),
@@ -332,19 +375,6 @@ final_df <- result %>% select(-Is.it.a.biopsy., -biopsy.N, -SLRseen, -digital, -
 anonymize <- function(x, algo = "crc32") {
   sapply(x, function(y) if(is.na(y) || y == "") NA else digest(y, algo = algo))
 }
-
-#anonymising patientid column
-setDT(final_df)
-cols_to_mask <- c("Insert.Patient.ID")
-#final_df[, (cols_to_mask) := lapply(.SD, anonymize), .SDcols = cols_to_mask]  
-#final_df[, (paste0(cols_to_mask, "_anon")) := lapply(.SD, anonymize), .SDcols = cols_to_mask]   
-final_df[, (c("anon_id")) := lapply(.SD, anonymize), .SDcols = c("Insert.Patient.ID")]
-
-#moving the anonymised column to the front
-setcolorder(final_df, "anon_id")
-
-#removing original patientid column
-final_df <- final_df %>% select(-Insert.Patient.ID)
 
 
 #saving the final dataset
