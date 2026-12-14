@@ -90,8 +90,17 @@ unique(grep("^[+-]?[0-9.]+$", raw_seenu$size_mm, invert = TRUE, value = TRUE))
 badsize <- raw_seenu$size_mm[!is.na(raw_seenu$size_mm)]
 unique(grep("^[+-]?[0-9.]+$", badsize, invert = TRUE, value = TRUE))   
 
-#removing problematic content 
-raw_seenu$size_mm <- gsub("[^0-9.]", "", raw_seenu$size_mm)
+#separate dataset with rows with problematic cells
+badsize <- which(is.na(suppressWarnings(as.numeric(raw_seenu$size_mm))) & !is.na(raw_seenu$size_mm))
+
+df_badsize <- raw_seenu[badsize, ]
+table(df_badsize$size_mm)
+
+#removing subset dataset with problematic cells
+raw_seenu         <- raw_seenu[-badsize, ]
+
+#removing problematic content from cells
+#raw_seenu$size_mm <- gsub("[^0-9.]", "", raw_seenu$size_mm)
 
 #converting size column from character to number
 raw_seenu$size_mm <- as.numeric(raw_seenu$size_mm)
@@ -104,10 +113,17 @@ table(raw_seenu$mitotic.count.on.biopsy.[badmbio])
 
 df_badmbio <- raw_seenu[badmbio, ]
 
-#replacing <1 as 0 in m_bio column
+#replacing <1 as 0 in mbio column
 raw_seenu$mitotic.count.on.biopsy. <- replace(raw_seenu$mitotic.count.on.biopsy., raw_seenu$mitotic.count.on.biopsy. == '<1', '0')
 
-#removing badmbio
+#checking again after replacement in mbio column 
+badmbiocheck <- which(is.na(suppressWarnings(as.numeric(raw_seenu$mitotic.count.on.biopsy.))) & !is.na(raw_seenu$mitotic.count.on.biopsy.))
+badmbiocheck
+table(raw_seenu$mitotic.count.on.biopsy.[badmbiocheck])
+
+#df_badmbiocheck <- raw_seenu[badmbiocheck, ]
+
+#removing subset dataset with problematic cells if needed
 #raw_seenu         <- raw_seenu[-badmbio, ]
 
 #converting column into numeric
@@ -127,7 +143,22 @@ badmbio1 <- which(is.na(suppressWarnings(as.numeric(raw_seenu$mitotic.count.on.b
 badmbio1
 typeof(raw_seenu$mitotic.count.on.biopsy..1)
 
-#merging duplicates into one single mbio column 
+
+#checking if conflicting rows before merging mbio and mbio1 columns
+a <- raw_seenu$mitotic.count.on.biopsy.
+b <- raw_seenu$mitotic.count.on.biopsy..1
+
+both <- !is.na(a) & !is.na(b)
+
+sum(both)              #rows with a value in both columns
+sum(both & a == b)     #of these, identical
+mismatch <- which(both & a != b) #maybe another condition??
+length(mismatch)       #of these, different
+
+View(raw_seenu[mismatch, c("anon_id", "mitotic.count.on.biopsy.", "mitotic.count.on.biopsy..1")])
+
+
+#merging duplicate columns into one single mbio column 
 raw_mbiou <- raw_seenu %>%
   dplyr::mutate(
     m_bio = dplyr::coalesce(
@@ -152,8 +183,15 @@ df_badmsur <- raw_mbiou[badmsur, ]
 #replacing <1 as 0 in msur column
 raw_mbiou$mitotic.count.on.surgical <- replace(raw_mbiou$mitotic.count.on.surgical, raw_mbiou$mitotic.count.on.surgical == '<1', '0')
 
-#removing badmsur
-raw_mbiou         <- raw_mbiou[-badmsur, ]
+#checking again after replacement in msur 
+badmsurcheck <- which(is.na(suppressWarnings(as.numeric(raw_mbiou$mitotic.count.on.surgical))) & !is.na(raw_mbiou$mitotic.count.on.surgical))
+badmsurcheck
+table(raw_mbiou$mitotic.count.on.surgical[badmsurcheck])
+
+df_badmsurcheck <- raw_mbiou[badmsurcheck, ]
+
+#removing subset dataset with problematic cells
+raw_mbiou         <- raw_mbiou[-badmsurcheck, ]
 
 #converting column into numeric
 raw_mbiou$mitotic.count.on.surgical <- as.numeric(raw_mbiou$mitotic.count.on.surgical)
@@ -177,8 +215,15 @@ df_badmsur1 <- raw_mbiou[badmsur1, ]
 #replacing <1 as 0 in msur1 column
 raw_mbiou$mitotic.count.on.surgical.1 <- replace(raw_mbiou$mitotic.count.on.surgical.1, raw_mbiou$mitotic.count.on.surgical.1 == '<1', '0')
 
+#checking again after replacement in msur1
+badmsur1check <- which(is.na(suppressWarnings(as.numeric(raw_mbiou$mitotic.count.on.surgical.1))) & !is.na(raw_mbiou$mitotic.count.on.surgical.1))
+badmsur1check
+table(raw_mbiou$mitotic.count.on.surgical.1[badmsur1check])
+
+df_badmsur1 <- raw_mbiou[badmsur1check, ]
+
 #removing badmsur1
-raw_mbiou         <- raw_mbiou[-badmsur1, ]
+raw_mbiou         <- raw_mbiou[-badmsur1check, ]
 
 #converting column into numeric
 raw_mbiou$mitotic.count.on.surgical.1 <- as.numeric(raw_mbiou$mitotic.count.on.surgical.1)
@@ -283,99 +328,65 @@ raw_uniquecells <- raw_hpfu[!(is.na(raw_hpfu$m_bio) & is.na(raw_hpfu$m_sur)), ]
 #checking how many cases per patientid
 table(raw_uniquecells$anon_id, useNA = "ifany")
 
+#subset from dataset with rows having patientid only once
+unique_rows <- raw_uniquecells[!duplicated(raw_uniquecells$anon_id) &
+                                 !duplicated(raw_uniquecells$anon_id, fromLast = TRUE), ]   
+
+#subset from dataset with double patientid (two cases per patient, one mbio and msur)
+repeated_rows <- raw_uniquecells[duplicated(raw_uniquecells$anon_id) |
+                                   duplicated(raw_uniquecells$anon_id, fromLast = TRUE), ]   
+
 #removing rows with patientid appearing only once (recoverable upon defining <1 mitotic count above)
-raw_uniquecells2 <- raw_uniquecells[!raw_uniquecells$anon_id %in% names(which(table(raw_uniquecells$anon_id) == 1)), ]
+#alternative raw_uniquecells2 <- raw_uniquecells[!raw_uniquecells$anon_id %in% names(which(table(raw_uniquecells$anon_id) == 1)), ]
 
-#checking how many cases per patientid
-table(raw_uniquecells2$anon_id, useNA = "ifany")
+#checking how many cases per patientid after removing the singletons
+table(repeated_rows$anon_id, useNA = "ifany")
 
 
-#combining rows per patientid/case
+
+##combining rows per patientid
+
 #hfunction - for columns with no conflicts: keeps one value and its type
 first_value <- function(x) {
   x[!is.na(x)][1]        # gives NA if all values are missing
 }
 
-#hfunction - for the other columns: ignores missing values
-collapse_unique <- function(x) {
-  x <- unique(x[!is.na(x)])
-  if (length(x) == 0) NA_character_ else paste(x, collapse = "; ")
-}
+df <- repeated_rows %>%
+  mutate(type = tolower(trimws(Is.it.a.biopsy.)))
 
-#hfunction - combining unique, non-missing values in a group into one cell
-collapse_keep_missing <- function(x) {
-  if (all(is.na(x))) {
-    NA_character_                   # everything is missing: stay NA
-  } else {
-    x <- as.character(x)
-    x[is.na(x)] <- "missing"        # show NA alongside the other values
-    paste(x, collapse = "; ")
-  }
-}
+#check if zero returns then ok (one row per patiet/case)
+df %>% count(anon_id, type) %>% filter(n > 1 | !type %in% c("yes", "no"))
 
-#listing the other columns
-other_cols <- setdiff(names(raw_uniquecells2),
-                      c("anon_id", "SLRseen"))
+#checking if patients with discordant values in the shared columns
+shared <- c("site", "size_mm", "neoadjuvant", "biopsy.N", "surgical.N",
+            "m_bio", "m_sur", "surface_bio_hpf")
 
-#finding which have different values within any patient ID
-has_conflict <- raw_uniquecells2 %>%
+df %>%
   group_by(anon_id) %>%
-  summarise(across(all_of(other_cols), ~ n_distinct(.x, na.rm = TRUE) > 1),
-            .groups = "drop") %>%
-  summarise(across(all_of(other_cols), any))
+  summarise(across(all_of(shared), ~ n_distinct(.x, na.rm = TRUE) > 1)) %>%
+  summarise(across(all_of(shared), sum))
 
-conflict_cols <- names(which(unlist(has_conflict)))
-single_cols <- setdiff(other_cols, conflict_cols)
+first_value <- function(x) x[!is.na(x)][1]
 
-#combining the rows
-result <- raw_uniquecells2 %>%
-  mutate(
-    seen_clean = tolower(trimws(SLRseen)),
-    biopsy_clean = tolower(trimws(Is.it.a.biopsy.)),
-    Seen_label = case_when(
-      is.na(biopsy_clean) | is.na(seen_clean)     ~ NA_character_,
-      biopsy_clean == "yes" & seen_clean == "no"  ~ "nobio",
-      biopsy_clean == "yes" & seen_clean == "yes" ~ "yesbio",
-      biopsy_clean == "no"  & seen_clean == "no"  ~ "nosurg",
-      biopsy_clean == "no"  & seen_clean == "yes" ~ "yessurg",
-      TRUE                                        ~ "check"
-    )
-  ) %>%
+mergedpatient <- df %>%
   group_by(anon_id) %>%
   summarise(
-    across(all_of(single_cols), first_value),
-    across(all_of(conflict_cols), collapse_unique),
-    SLRseen = if (n_distinct(seen_clean, na.rm = TRUE) > 1) {
-      collapse_keep_missing(Seen_label)
-    } else {
-      collapse_keep_missing(seen_clean)
-    },
+    across(c(SLRseen, digital),
+           list(bio = ~ first_value(.x[type == "yes"]),
+                sur = ~ first_value(.x[type == "no"]))),
+    across(all_of(shared), first_value),
     .groups = "drop"
-  ) %>%
-  select(all_of(names(raw_uniquecells2)))
-
-#checking column types before and after
-get_class <- function(x) paste(class(x), collapse = ", ")
-
-data.frame(
-  column = names(raw_uniquecells2),
-  before = sapply(raw_uniquecells2, get_class),
-  after  = sapply(result, get_class),
-  row.names = NULL
-)
-
-conflict_cols   # columns that had different values to combine (?)
+  )
 
 
 #removing non useful columns
-final_df <- result %>% select(-Is.it.a.biopsy., -biopsy.N, -SLRseen, -digital, -surgical.N)
+final_df <- mergedpatient %>% select(-SLRseen_bio, -SLRseen_sur, -digital_bio, -digital_sur, -biopsy.N, -surgical.N)
 
+#adding column response yes if msur<mbio, no if msur>mbio
+final_df$response <- ifelse(final_df$m_sur < final_df$m_bio, "yes", "no")
 
-#anonymization function
-anonymize <- function(x, algo = "crc32") {
-  sapply(x, function(y) if(is.na(y) || y == "") NA else digest(y, algo = algo))
-}
-
+#alternative final dataset with response column
+final_df_resp <- final_df
 
 #saving the final dataset
 #which format??
